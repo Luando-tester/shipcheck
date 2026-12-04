@@ -2,7 +2,7 @@ import type { AssessErrorPayload, AssessSuccessPayload } from "../src/types/ship
 import { parseModelAssessmentResponse, validateReleaseNotesInput } from "../src/lib/synthesis.js";
 
 export const DEFAULT_SHIPCHECK_MODEL = "gemini-3.5-flash";
-const GEMINI_REQUEST_TIMEOUT_MS = 25_000;
+const GEMINI_REQUEST_TIMEOUT_MS = 55_000;
 
 const MULTI_AGENT_SYSTEM_INSTRUCTION = [
   "You are the ShipCheck Multi-Agent Release Readiness Engine for software engineers.",
@@ -251,7 +251,7 @@ export async function runShipCheckAssessment(
         status: 504,
         payload: {
           ok: false,
-          error: "Gemini request timed out after 25 seconds. Try again or shorten the release notes.",
+          error: "Gemini request timed out after 55 seconds. Try again or shorten the release notes.",
         },
       };
     }
