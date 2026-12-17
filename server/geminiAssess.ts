@@ -2,7 +2,28 @@ import type { AssessErrorPayload, AssessSuccessPayload } from "../src/types/ship
 import { parseModelAssessmentResponse, validateReleaseNotesInput } from "../src/lib/synthesis.js";
 
 export const DEFAULT_SHIPCHECK_MODEL = "gemini-3.5-flash";
-const GEMINI_REQUEST_TIMEOUT_MS = 55_000;
+export const FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"] as const;
+// Vercel Hobby functions cap at 60s: keep the whole attempt chain inside ~57s
+// so a slow/overloaded primary model fails over instead of eating the budget.
+const TOTAL_BUDGET_MS = 57_000;
+
+export type AttemptPlan = { model: string; timeoutMs: number; delayBeforeMs: number };
+
+export function buildAttemptPlan(primaryModel: string): AttemptPlan[] {
+  const fallbacks = FALLBACK_MODELS.filter((m) => m !== primaryModel);
+  return [
+    { model: primaryModel, timeoutMs: 18_000, delayBeforeMs: 0 },
+    { model: primaryModel, timeoutMs: 12_000, delayBeforeMs: 1_000 },
+    ...(fallbacks[0] ? [{ model: fallbacks[0], timeoutMs: 15_000, delayBeforeMs: 500 }] : []),
+    ...(fallbacks[1] ? [{ model: fallbacks[1], timeoutMs: 9_000, delayBeforeMs: 500 }] : []),
+  ];
+}
+
+export function isRetryableStatus(status: number): boolean {
+  return status === 404 || status === 408 || status === 429 || status >= 500;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const MULTI_AGENT_SYSTEM_INSTRUCTION = [
   "You are the ShipCheck Multi-Agent Release Readiness Engine for software engineers.",
@@ -134,138 +155,61 @@ export async function runShipCheckAssessment(
     };
   }
 
-  const model = resolveModelName();
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const primaryModel = resolveModelName();
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
+  let lastError = "Unable to reach the Gemini API service right now.";
+  let lastStatus = 502;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GEMINI_REQUEST_TIMEOUT_MS);
-
-  try {
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: MULTI_AGENT_SYSTEM_INSTRUCTION }],
+  for (const attempt of buildAttemptPlan(primaryModel)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 2_000) break;
+    if (attempt.delayBeforeMs > 0) await sleep(Math.min(attempt.delayBeforeMs, remaining));
+    const timeoutMs = Math.min(attempt.timeoutMs, Math.max(1_000, deadline - Date.now()));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(attempt.model)}:generateContent`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          signal: controller.signal,
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: MULTI_AGENT_SYSTEM_INSTRUCTION }] },
+            contents: [{ role: "user", parts: [{ text: `Assess this candidate release across Risk Agent, Test-Gap Agent, Rollback Agent, and Orchestrator:\n\n${checkedInput.text}` }] }],
+            generationConfig: { temperature: 0.2, responseMimeType: "application/json", responseSchema: ASSESSMENT_JSON_SCHEMA },
+          }),
         },
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                text: `Assess this candidate release across Risk Agent, Test-Gap Agent, Rollback Agent, and Orchestrator:\n\n${checkedInput.text}`,
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: "application/json",
-          responseSchema: ASSESSMENT_JSON_SCHEMA,
-        },
-      }),
-    });
-
-    if (!resp.ok) {
-      let detail = "";
-      try {
-        const errBody = (await resp.json()) as GeminiGenerateContentResponse;
-        detail = errBody?.error?.message || "";
-      } catch {
-        detail = "";
+      );
+      if (!resp.ok) {
+        let detail = "";
+        try { detail = ((await resp.json()) as GeminiGenerateContentResponse)?.error?.message || ""; } catch { detail = ""; }
+        if (resp.status === 401 || resp.status === 403) {
+          return { status: resp.status, payload: { ok: false, error: "Gemini API authentication failed. Verify GEMINI_API_KEY in server environment variables." } };
+        }
+        lastStatus = resp.status === 429 ? 429 : resp.status >= 400 && resp.status < 600 ? resp.status : 502;
+        lastError = resp.status === 429
+          ? "Gemini API quota or rate limit reached. Wait briefly and retry."
+          : detail ? `Gemini API error (${resp.status}): ${detail}` : `Gemini API request failed with status ${resp.status}.`;
+        if (!isRetryableStatus(resp.status)) break;
+        continue;
       }
-
-      if (resp.status === 401 || resp.status === 403) {
-        return {
-          status: resp.status,
-          payload: {
-            ok: false,
-            error: "Gemini API authentication failed. Verify GEMINI_API_KEY in server environment variables.",
-          },
-        };
+      const data = (await resp.json()) as GeminiGenerateContentResponse;
+      const textContent = data.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("").trim();
+      if (!textContent) { lastStatus = 502; lastError = "Gemini returned an empty response. Please try assessing again."; continue; }
+      const assessment = parseModelAssessmentResponse(textContent);
+      return { status: 200, payload: { ok: true, model: attempt.model, assessedAt: new Date().toISOString(), assessment } };
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        lastStatus = 504;
+        lastError = `Gemini (${attempt.model}) timed out; retried with backoff/fallback models. Try again or shorten the release notes.`;
+        continue;
       }
-      if (resp.status === 429) {
-        return {
-          status: 429,
-          payload: {
-            ok: false,
-            error: "Gemini API quota or rate limit reached. Wait briefly and retry.",
-          },
-        };
-      }
-      if (resp.status === 404) {
-        return {
-          status: 404,
-          payload: {
-            ok: false,
-            error: `Configured Gemini model "${model}" was not found or is unavailable for this API key.`,
-          },
-        };
-      }
-
-      return {
-        status: resp.status >= 400 && resp.status < 600 ? resp.status : 502,
-        payload: {
-          ok: false,
-          error: detail
-            ? `Gemini API error (${resp.status}): ${detail}`
-            : `Gemini API request failed with status ${resp.status}.`,
-        },
-      };
-    }
-
-    const data = (await resp.json()) as GeminiGenerateContentResponse;
-    const textContent = data.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text || "")
-      .join("")
-      .trim();
-
-    if (!textContent) {
-      return {
-        status: 502,
-        payload: {
-          ok: false,
-          error: "Gemini returned an empty response. Please try assessing again.",
-        },
-      };
-    }
-
-    const assessment = parseModelAssessmentResponse(textContent);
-
-    return {
-      status: 200,
-      payload: {
-        ok: true,
-        model,
-        assessedAt: new Date().toISOString(),
-        assessment,
-      },
-    };
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
-      return {
-        status: 504,
-        payload: {
-          ok: false,
-          error: "Gemini request timed out after 55 seconds. Try again or shorten the release notes.",
-        },
-      };
-    }
-    const message =
-      err instanceof Error &&
-      (err.message.startsWith("Gemini returned") || err.message.startsWith("Please provide"))
-        ? err.message
-        : "Unable to reach the Gemini API service right now.";
-
-    return {
-      status: 502,
-      payload: { ok: false, error: message },
-    };
-  } finally {
-    clearTimeout(timer);
+      lastStatus = 502;
+      lastError = err instanceof Error && (err.message.startsWith("Gemini returned") || err.message.startsWith("Please provide"))
+        ? err.message : "Unable to reach the Gemini API service right now.";
+      continue;
+    } finally { clearTimeout(timer); }
   }
+  return { status: lastStatus, payload: { ok: false, error: lastError } };
 }

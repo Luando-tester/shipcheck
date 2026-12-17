@@ -4,6 +4,29 @@
 
 ---
 
+## Agent Flow
+
+```mermaid
+flowchart TD
+    A[Release notes / PR summary] --> B[POST /api/assess]
+    B --> C[Risk Agent: blast radius]
+    B --> D[Test-Gap Agent: untested paths]
+    B --> E[Rollback Agent: flags, migrations, monitoring]
+    C --> F[Orchestrator synthesis]
+    D --> F
+    E --> F
+    F --> G[Verdict GO / GO WITH CAUTION / NO-GO + confidence]
+    G --> H[Prioritized P0/P1/P2 pre-ship checklist]
+    G --> I[Copy / Download verdict as Markdown]
+```
+
+The three specialists and the orchestrator run in one structured Gemini call
+(`server/geminiAssess.ts`, JSON-schema response). Resilience: per-attempt
+timeouts (18s → 12s) with backoff, then automatic failover to lighter models
+(`gemini-2.5-flash`, then `gemini-2.5-flash-lite`) on 429/5xx/timeout — the
+whole chain is budgeted inside Vercel's 60s function limit, so an overloaded
+primary model degrades gracefully instead of returning 504.
+
 ## Architecture (Text Diagram)
 
 ```text

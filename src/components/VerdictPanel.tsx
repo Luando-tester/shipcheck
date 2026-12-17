@@ -1,6 +1,7 @@
 import React from "react";
 import type { ReadinessAssessment, VerdictDecision } from "../types/shipcheck.js";
 import { AgentCard } from "./AgentCard";
+import { assessmentToMarkdown } from "../lib/exportMarkdown.js";
 
 type VerdictPanelProps = {
   assessment: ReadinessAssessment;
@@ -113,6 +114,29 @@ export function VerdictPanel({
         <div className="mt-3 pt-2 border-t border-slate-900/10 flex flex-wrap items-center justify-between gap-2 mono text-[11px] text-slate-600">
           <span>Orchestrator synthesis · Model: {model}</span>
           <span>Assessed: {assessedAt}</span>
+          <span className="flex gap-2">
+            <button
+              type="button"
+              className="px-2.5 py-1 rounded border border-slate-400 bg-white text-slate-800 font-bold hover:bg-slate-100 cursor-pointer"
+              onClick={() => void navigator.clipboard?.writeText(assessmentToMarkdown(assessment, model, assessedAt, checkedIds))}
+            >
+              Copy Markdown
+            </button>
+            <button
+              type="button"
+              className="px-2.5 py-1 rounded border border-slate-400 bg-white text-slate-800 font-bold hover:bg-slate-100 cursor-pointer"
+              onClick={() => {
+                const blob = new Blob([assessmentToMarkdown(assessment, model, assessedAt, checkedIds)], { type: "text/markdown" });
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(blob);
+                a.download = "shipcheck-verdict.md";
+                a.click();
+                URL.revokeObjectURL(a.href);
+              }}
+            >
+              Download .md
+            </button>
+          </span>
         </div>
       </div>
 
