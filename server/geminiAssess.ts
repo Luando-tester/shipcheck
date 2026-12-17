@@ -2,7 +2,7 @@ import type { AssessErrorPayload, AssessSuccessPayload } from "../src/types/ship
 import { parseModelAssessmentResponse, validateReleaseNotesInput } from "../src/lib/synthesis.js";
 
 export const DEFAULT_SHIPCHECK_MODEL = "gemini-3.5-flash";
-export const FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"] as const;
+export const FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash"] as const;
 // Vercel Hobby functions cap at 60s: keep the whole attempt chain inside ~57s
 // so a slow/overloaded primary model fails over instead of eating the budget.
 const TOTAL_BUDGET_MS = 57_000;

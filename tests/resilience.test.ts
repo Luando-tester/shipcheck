@@ -31,7 +31,7 @@ describe("attempt plan", () => {
   it("retries primary then falls back to lighter models within budget", () => {
     const plan = buildAttemptPlan("gemini-3.5-flash");
     expect(plan.map((p) => p.model)).toEqual([
-      "gemini-3.5-flash", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite",
+      "gemini-3.5-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash",
     ]);
     const total = plan.reduce((s, p) => s + p.timeoutMs + p.delayBeforeMs, 0);
     expect(total).toBeLessThanOrEqual(57_000);
@@ -62,8 +62,8 @@ describe("runShipCheckAssessment resilience", () => {
     vi.stubGlobal("fetch", fetchMock);
     const out = await runShipCheckAssessment(NOTES);
     expect(out.status).toBe(200);
-    if (out.payload.ok) expect(out.payload.model).toBe("gemini-2.5-flash");
-    expect(String(fetchMock.mock.calls[2]?.[0])).toContain("gemini-2.5-flash");
+    if (out.payload.ok) expect(out.payload.model).toBe("gemini-3.5-flash-lite");
+    expect(String(fetchMock.mock.calls[2]?.[0])).toContain("gemini-3.5-flash-lite");
   });
   it("does not retry auth failures", async () => {
     process.env.GEMINI_API_KEY = "test-key";

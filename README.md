@@ -23,7 +23,7 @@ flowchart TD
 The three specialists and the orchestrator run in one structured Gemini call
 (`server/geminiAssess.ts`, JSON-schema response). Resilience: per-attempt
 timeouts (18s → 12s) with backoff, then automatic failover to lighter models
-(`gemini-2.5-flash`, then `gemini-2.5-flash-lite`) on 429/5xx/timeout — the
+(`gemini-3.5-flash-lite`, then `gemini-2.5-flash`) on 429/5xx/timeout — the
 whole chain is budgeted inside Vercel's 60s function limit, so an overloaded
 primary model degrades gracefully instead of returning 504.
 
