@@ -1,8 +1,10 @@
 import { runShipCheckAssessment } from "../server/geminiAssess.js";
+import { checkRateLimit, clientKeyFromHeaders } from "../server/rateLimit.js";
 
 type NodeLikeReq = {
   method?: string;
   body?: unknown;
+  headers?: Record<string, string | string[] | undefined>;
 };
 
 type NodeLikeRes = {
@@ -28,6 +30,16 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes): Promi
     }
   } else if (req.body && typeof req.body === "object") {
     bodyObj = req.body as Record<string, unknown>;
+  }
+
+  const limit = checkRateLimit(clientKeyFromHeaders(req.headers));
+  if (!limit.allowed) {
+    res.setHeader("Retry-After", String(limit.retryAfterSeconds));
+    res.status(429).json({
+      ok: false,
+      error: `Too many assessments from this address. Wait ${limit.retryAfterSeconds}s and retry — this protects the shared demo quota during judging.`,
+    });
+    return;
   }
 
   const outcome = await runShipCheckAssessment(bodyObj.releaseNotes);

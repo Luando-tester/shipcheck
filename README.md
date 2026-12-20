@@ -25,7 +25,12 @@ The three specialists and the orchestrator run in one structured Gemini call
 timeouts (18s → 12s) with backoff, then automatic failover to lighter models
 (`gemini-3.5-flash-lite`, then `gemini-2.5-flash`) on 429/5xx/timeout — the
 whole chain is budgeted inside Vercel's 60s function limit, so an overloaded
-primary model degrades gracefully instead of returning 504.
+primary model degrades gracefully instead of returning 504. The model's draft
+is never shown raw: a deterministic, unit-tested synthesis layer
+(`src/lib/synthesis.ts`) escalates severe blockers to NO-GO even if the model
+said GO, dedupes repeated evidence/checklist items, and guarantees a P0
+action on every NO-GO. A per-IP rate limit (10 assessments/minute,
+`server/rateLimit.ts`) protects the shared demo quota during judging.
 
 ## Architecture (Text Diagram)
 

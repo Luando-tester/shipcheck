@@ -52,10 +52,16 @@ export function validateReleaseNotesInput(raw: unknown):
 function normalizeStringList(raw: unknown, maxItems: number, fallback: readonly string[]): string[] {
   if (!Array.isArray(raw)) return [...fallback];
   const out: string[] = [];
+  const seen = new Set<string>();
   for (const item of raw) {
     if (typeof item !== "string") continue;
     const cleaned = item.replace(/\s+/g, " ").trim();
     if (!cleaned) continue;
+    // Models sometimes repeat the same evidence across agents; dedupe
+    // case-insensitively so evidence counts stay honest.
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push(cleaned);
     if (out.length >= maxItems) break;
   }
@@ -250,7 +256,29 @@ export function synthesizeReadinessAssessment(draft: RawOrchestratorDraft): Read
     );
   }
 
+  // Dedupe identical checklist actions (same text from two agents).
+  const seenActions = new Set<string>();
+  const dedupedChecklist = parsedChecklist.filter((item) => {
+    const key = item.action.toLowerCase();
+    if (seenActions.has(key)) return false;
+    seenActions.add(key);
+    return true;
+  });
+  parsedChecklist.length = 0;
+  parsedChecklist.push(...dedupedChecklist);
+
+  // A NO-GO verdict must always carry at least one P0 blocker action;
+  // promote the first item if the model only returned P1/P2 items.
+  if (verdict === "NO-GO" && parsedChecklist.length > 0 && !parsedChecklist.some((i) => i.priority === "P0")) {
+    const first = parsedChecklist[0];
+    if (first) first.priority = "P0";
+  }
+
   parsedChecklist.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
+  // Re-number ids after dedupe/sort so checklist state keys stay unique.
+  parsedChecklist.forEach((item, idx) => {
+    item.id = `chk-${idx + 1}`;
+  });
 
   const releaseTitle =
     typeof draft.releaseTitle === "string" && draft.releaseTitle.trim().length > 0
